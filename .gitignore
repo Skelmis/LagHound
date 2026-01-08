@@ -4,6 +4,7 @@ __pycache__/
 *$py.class
 uv.lock
 .ideas
+.idea
 
 # C extensions
 *.so

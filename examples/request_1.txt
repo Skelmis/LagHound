@@ -1,0 +1,19 @@
+POST /login/2 HTTP/1.1
+Host: 127.0.0.1:8000
+sec-ch-ua-platform: "Linux"
+Accept-Language: en-GB,en;q=0.9
+accept: application/json
+sec-ch-ua: "Chromium";v="143", "Not A(Brand";v="24"
+Content-Type: application/x-www-form-urlencoded
+sec-ch-ua-mobile: ?0
+User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36
+Origin: http://127.0.0.1:8000
+Sec-Fetch-Site: same-origin
+Sec-Fetch-Mode: cors
+Sec-Fetch-Dest: empty
+Referer: http://127.0.0.1:8000/docs
+Accept-Encoding: gzip, deflate, br
+Cookie: csrftoken=851ac24f-e84d-433a-b285-2d5fb05edc21
+Connection: keep-alive
+
+username=$USER&password=password
