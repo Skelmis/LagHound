@@ -6,7 +6,12 @@ import json
 from rich.console import Console
 
 from laghound.analysis import DiscoveryResult, PoolStats, UserTiming
-from laghound.reporting import json_safe, render_discovery, write_json
+from laghound.reporting import (
+    json_safe,
+    render_discovery,
+    suggested_exploit_command,
+    write_json,
+)
 
 
 def _reject(token):
@@ -64,3 +69,18 @@ def test_render_discovery_does_not_raise():
     console = Console(file=io.StringIO())
     render_discovery(console, _discovery())
     assert "rcurry" in console.file.getvalue()
+
+
+def test_suggested_exploit_command_reuses_known_accounts():
+    result = _discovery()
+    result.config = {
+        "request_file": "login.txt",
+        "protocol": "http",
+        "real_users": ["rcurry"],
+        "fake_users": ["nope"],
+        "delay_s": 0,
+    }
+    cmd = suggested_exploit_command(result)
+    assert cmd.startswith("laghound exploit --request login.txt --protocol http")
+    assert "-r rcurry" in cmd and "-k nope" in cmd
+    assert "--delay 0" in cmd and "--wordlist <YOUR_WORDLIST>" in cmd

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import shlex
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,22 @@ def direction_phrase(direction: str, delta_ms: float) -> str:
         return f"valid users respond [bold]faster[/bold] (~{magnitude})"
 
     return "no directional difference"
+
+
+def suggested_exploit_command(result: DiscoveryResult) -> str:
+    """An exploit command reusing this run's request file and known accounts."""
+
+    cfg = result.config
+    parts = [
+        "laghound exploit",
+        f"--request {shlex.quote(str(cfg['request_file']))}",
+        f"--protocol {cfg.get('protocol', 'https')}",
+    ]
+    parts += [f"-r {shlex.quote(u)}" for u in cfg.get("real_users", [])]
+    parts += [f"-k {shlex.quote(u)}" for u in cfg.get("fake_users", [])]
+    parts.append(f"--delay {cfg.get('delay_s', 5.0)}")
+    parts.append("--wordlist <YOUR_WORDLIST>")
+    return " ".join(parts)
 
 
 def print_warnings(console: Console, warnings: list[str]) -> None:
@@ -111,6 +128,13 @@ def render_discovery(console: Console, result: DiscoveryResult) -> None:
     console.print(
         Panel("\n".join(lines), title="Verdict", border_style="cyan", expand=False)
     )
+
+    if result.enumeration_likely and result.config:
+        console.print(
+            "[dim]Next, classify unknown usernames "
+            "(swap in your wordlist):[/dim]"
+        )
+        console.print(f"  [cyan]{suggested_exploit_command(result)}[/cyan]")
 
     print_warnings(console, result.warnings)
     console.print(
