@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Callable
+from typing import Annotated, Callable, Literal
 
 from cyclopts import App, Parameter
 from rich.console import Console
@@ -40,7 +40,10 @@ class CommonOptions:
     delay: Annotated[
         float,
         Parameter(
-            name="--delay", alias="-d", help="Seconds between requests.", group="Sampling"
+            name="--delay",
+            alias="-d",
+            help="Seconds between requests.",
+            group="Sampling",
         ),
     ] = 5.0
     jitter: Annotated[
@@ -135,8 +138,9 @@ def estimate_seconds(
 ) -> float:
     """Rough wall-clock estimate from the per-user request count and delay."""
 
-    per_user = (warmup + requests_per_user - 1) * delay
-    return users * per_user
+    # One delay precedes every request in a run except the first.
+    total_requests = users * (warmup + requests_per_user)
+    return max(total_requests - 1, 0) * delay
 
 
 def format_duration(seconds: float) -> str:
@@ -151,10 +155,12 @@ def format_duration(seconds: float) -> str:
         return f"{minutes}m {secs}s"
 
     hours, minutes = divmod(minutes, 60)
-    return f"{hours}h {minutes}m"
+    return f"{hours}h {minutes}m {secs}s"
 
 
-def sample_with_progress(total_requests: int, run: Callable[[ProgressCallback], object]):
+def sample_with_progress(
+    total_requests: int, run: Callable[[ProgressCallback], object]
+):
     """Run a collection with a single aggregate progress bar."""
 
     with Progress(
@@ -195,11 +201,11 @@ def emit_report(
 @app.command
 def discover(
     *,
-    file: Annotated[
+    request: Annotated[
         Path,
         Parameter(
-            name="--file",
-            alias="-F",
+            name="--request",
+            alias="-R",
             help="Raw HTTP request file containing the username placeholder.",
             group="Target",
         ),
@@ -240,10 +246,12 @@ def discover(
     """
 
     opts = common or CommonOptions()
-    require_file(file, "--file")
+    require_file(request, "--request")
     reporting.print_banner(console, "Discovery")
 
-    estimate = estimate_seconds(len(real) + len(fake), requests, opts.warmup, opts.delay)
+    estimate = estimate_seconds(
+        len(real) + len(fake), requests, opts.warmup, opts.delay
+    )
     console.print(f"[dim]Estimated runtime: ~{format_duration(estimate)}[/dim]")
 
     total = (len(real) + len(fake)) * (opts.warmup + requests)
@@ -252,7 +260,7 @@ def discover(
         result = sample_with_progress(
             total,
             lambda cb: run_discovery(
-                file,
+                request,
                 real,
                 fake,
                 requests_count=requests,
@@ -287,11 +295,11 @@ def discover(
 @app.command
 def exploit(
     *,
-    file: Annotated[
+    request: Annotated[
         Path,
         Parameter(
-            name="--file",
-            alias="-F",
+            name="--request",
+            alias="-R",
             help="Raw HTTP request file with the placeholder.",
             group="Target",
         ),
@@ -315,23 +323,33 @@ def exploit(
         ),
     ] = None,
     real: Annotated[
-        list[str],
+        list[str] | None,
         Parameter(
             name="--real",
             alias="-r",
-            help="A known real username (baseline). Repeatable.",
+            help="A known real username (baseline). Repeatable. Optional: with "
+            "none, --assume-direction is used instead of a learned threshold.",
             group="Target",
         ),
-    ],
+    ] = None,
     fake: Annotated[
-        list[str],
+        list[str] | None,
         Parameter(
             name="--fake",
             alias="-k",
-            help="A known fake username (baseline). Repeatable.",
+            help="A known fake username (baseline). Repeatable. Optional: with "
+            "none, random non-existent usernames are generated.",
             group="Target",
         ),
-    ],
+    ] = None,
+    assume_direction: Annotated[
+        Literal["valid-slower", "valid-faster"],
+        Parameter(
+            name="--assume-direction",
+            help="Signal direction to assume when no --real baseline is given.",
+            group="Analysis",
+        ),
+    ] = "valid-slower",
     requests: Annotated[
         int,
         Parameter(
@@ -353,14 +371,16 @@ def exploit(
 ):
     """Guess whether each unknown username is real against a timing baseline.
 
-    Pass unknowns with --unknown (inline, repeatable) and/or --wordlist, plus
-    known-real and known-fake accounts. Run ``discover`` first to confirm the
-    signal exists. Each unknown is sorted into likely-valid (real user),
-    likely-invalid (fake user) or inconclusive (can't tell).
+    Pass unknowns with --unknown (inline, repeatable) and/or --wordlist. Known
+    accounts are optional: without --real the direction comes from
+    --assume-direction and candidates are judged on significance alone; without
+    --fake a random invalid baseline is generated. Run ``discover`` first with
+    both to confirm the signal. Each unknown is sorted into likely-valid,
+    likely-invalid or inconclusive.
     """
 
     opts = common or CommonOptions()
-    require_file(file, "--file")
+    require_file(request, "--request")
 
     # Candidates come from --unknown (inline) and/or --wordlist, deduped in order.
     candidates: list[str] = []
@@ -383,25 +403,32 @@ def exploit(
 
     reporting.print_banner(console, "Exploitation")
 
-    users = len(real) + len(fake)
-    estimate = estimate_seconds(users, baseline_requests, opts.warmup, opts.delay)
+    real = real or []
+    fake = fake or []
+    # No --fake means run_exploit generates 3 random fakes; count them so the
+    # runtime estimate and progress total match what is actually sampled.
+    baseline_users = len(real) + (len(fake) or 3)
+    estimate = estimate_seconds(
+        baseline_users, baseline_requests, opts.warmup, opts.delay
+    )
     estimate += estimate_seconds(len(candidates), requests, opts.warmup, opts.delay)
     console.print(
         f"[dim]{len(candidates)} candidate(s); estimated runtime: "
         f"~{format_duration(estimate)}[/dim]"
     )
 
-    total = users * (opts.warmup + baseline_requests)
+    total = baseline_users * (opts.warmup + baseline_requests)
     total += len(candidates) * (opts.warmup + requests)
 
     try:
         result = sample_with_progress(
             total,
             lambda cb: run_exploit(
-                file,
+                request,
                 real,
                 fake,
                 candidates,
+                assume_direction=assume_direction.replace("-", "_"),
                 baseline_requests=baseline_requests,
                 candidate_requests=requests,
                 warmup=opts.warmup,

@@ -302,9 +302,7 @@ def analyse_discovery(
 
     significant = (not math.isnan(p_value)) and p_value < alpha
     practically_meaningful = abs(median_delta) >= min_delta_ms
-    enumeration_likely = (
-        significant and practically_meaningful and direction != "none"
-    )
+    enumeration_likely = significant and practically_meaningful and direction != "none"
 
     if significant and not practically_meaningful:
         warnings.append(
@@ -335,12 +333,16 @@ def classify_candidate(
     fake_baseline: list[Sample],
     *,
     user: str,
-    threshold_ms: float,
+    threshold_ms: float | None,
     direction: Direction,
     alpha: float = 0.05,
     trim: bool = True,
 ) -> CandidateVerdict:
-    """Classify one candidate against the discovered baseline and threshold."""
+    """Classify one candidate against the discovered baseline and threshold.
+
+    ``threshold_ms=None`` means there is no known-real anchor (midpoint),
+    so the call rests on the one-sided test versus the fake pool alone.
+    """
 
     values = [
         s.value_ms for s in candidate_samples if s.ok and not math.isnan(s.value_ms)
@@ -361,11 +363,11 @@ def classify_candidate(
 
     if direction == "valid_slower":
         alt = "greater"
-        above_threshold = median >= threshold_ms
+        above_threshold = threshold_ms is None or median >= threshold_ms
 
     elif direction == "valid_faster":
         alt = "less"
-        above_threshold = median <= threshold_ms
+        above_threshold = threshold_ms is None or median <= threshold_ms
 
     else:
         return CandidateVerdict(
@@ -379,12 +381,19 @@ def classify_candidate(
     except ValueError:
         p_value = 1.0
 
-    # Both signals must agree for a confident call; a disagreement (e.g.
-    # significant but below the threshold, or above it but not significant)
-    # is reported as inconclusive rather than forced either way.
     significant = p_value < alpha
-    if significant and above_threshold:
-        classification: Classification = "likely-valid"
+    if threshold_ms is None:
+        # No real anchor, so no midpoint to cross: the one-sided test versus
+        # the fake pool is the whole call. Weaker, so more false positives.
+        classification: Classification = (
+            "likely-valid" if significant else "likely-invalid"
+        )
+
+    # With an anchor, both signals must agree for a confident call; a
+    # disagreement (significant but below the threshold, or above it but not
+    # significant) is reported inconclusive rather than forced either way.
+    elif significant and above_threshold:
+        classification = "likely-valid"
 
     elif not significant and not above_threshold:
         classification = "likely-invalid"

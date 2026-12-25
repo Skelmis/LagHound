@@ -120,11 +120,15 @@ def render_discovery(console: Console, result: DiscoveryResult) -> None:
 
 
 def render_exploit(console: Console, result: ExploitResult) -> None:
+    def ms(value: float) -> str:
+        # NaN real_median/threshold means no known-real anchor was given.
+        return "n/a" if value != value else f"{value:.1f} ms"
+
     baseline = (
         f"direction=[bold]{result.direction}[/bold]  "
-        f"real_median={result.real_median_ms:.1f} ms  "
-        f"fake_median={result.fake_median_ms:.1f} ms  "
-        f"threshold={result.threshold_ms:.1f} ms"
+        f"real_median={ms(result.real_median_ms)}  "
+        f"fake_median={ms(result.fake_median_ms)}  "
+        f"threshold={ms(result.threshold_ms)}"
     )
     console.print(Panel(baseline, title="Baseline", border_style="cyan", expand=False))
 
