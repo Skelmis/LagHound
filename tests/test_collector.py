@@ -28,6 +28,12 @@ def _write(tmp_path, body="username=$USER&password=p"):
     return path
 
 
+def _raw(tmp_path, text):
+    path = tmp_path / "req.txt"
+    path.write_text(text, newline="")
+    return path
+
+
 def test_parse_finds_body_injection(tmp_path):
     parsed = parse_request_file(_write(tmp_path), protocol="https")
     assert parsed.injection_point is InjectionPoint.BODY
@@ -73,3 +79,48 @@ def test_status_counts_skips_failures():
         Sample("a", float("nan"), status=None, ok=False),
     ]
     assert status_counts(samples) == {200: 2}
+
+
+@pytest.mark.parametrize(
+    "point, text, check",
+    [
+        (
+            InjectionPoint.URL,
+            "GET /u/$USER HTTP/1.1\r\nHost: h.test\r\n\r\n",
+            lambda k: k["url"].endswith("/u/bob"),
+        ),
+        (
+            InjectionPoint.HEADERS,
+            "GET /x HTTP/1.1\r\nHost: h.test\r\nX-User: $USER\r\n\r\n",
+            lambda k: k["headers"]["X-User"] == "bob",
+        ),
+        (
+            InjectionPoint.COOKIES,
+            "GET /x HTTP/1.1\r\nHost: h.test\r\nCookie: session=$USER\r\n\r\n",
+            lambda k: k["cookies"]["session"] == "bob",
+        ),
+        (
+            InjectionPoint.BODY,
+            "POST /x HTTP/1.1\r\nHost: h.test\r\n"
+            'Content-Type: application/json\r\n\r\n{"username": "$USER"}',
+            lambda k: k["json"]["username"] == "bob",
+        ),
+    ],
+)
+def test_injection_lands_in_the_right_place(tmp_path, point, text, check):
+    parsed = parse_request_file(_raw(tmp_path, text), protocol="https")
+    assert parsed.injection_point is point
+    assert check(build_request_kwargs(parsed, "bob"))
+
+
+def test_parse_adds_scheme_to_bare_http_host(tmp_path):
+    # "httpbin.org" starts with "http" but has no scheme; it must still get one.
+    text = (
+        "POST /login HTTP/1.1\r\n"
+        "Host: httpbin.org\r\n"
+        "Content-Type: application/x-www-form-urlencoded\r\n"
+        "\r\n"
+        "username=$USER"
+    )
+    parsed = parse_request_file(_raw(tmp_path, text), protocol="http")
+    assert parsed.url == "http://httpbin.org/login"

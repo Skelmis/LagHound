@@ -68,11 +68,13 @@ def parse_request_file(
     if placeholder in base.url:
         injection_point = InjectionPoint.URL
 
+    elif placeholder in str(base.cookies):
+        # idox leaves the Cookie header in headers too, so check cookies first
+        # or a cookie placeholder is mistaken for a header one and lost.
+        injection_point = InjectionPoint.COOKIES
+
     elif placeholder in str(base.headers):
         injection_point = InjectionPoint.HEADERS
-
-    elif placeholder in str(base.cookies):
-        injection_point = InjectionPoint.COOKIES
 
     elif base.body and placeholder in str(base.body):
         injection_point = InjectionPoint.BODY
