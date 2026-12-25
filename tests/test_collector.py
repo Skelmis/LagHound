@@ -24,7 +24,7 @@ def _write(tmp_path, body="username=$USER&password=p"):
         f"{body}\r\n"
     )
     path = tmp_path / "req.txt"
-    path.write_text(text)
+    path.write_text(text, newline="")
     return path
 
 

@@ -99,12 +99,17 @@ def parse_request_file(
     if not url.startswith("http"):
         url = f"{protocol}://{url}"
 
+    body = base.body
+    if isinstance(body, str):
+        # Editors end files with a newline that isn't part of the real body.
+        body = body.removesuffix("\n")
+
     return ParsedRequest(
         method=base.method,
         url=url,
         headers=headers,
         cookies=cookies,
-        body=base.body,
+        body=body,
         injection_point=injection_point,
         placeholder=placeholder,
     )
