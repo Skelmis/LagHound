@@ -96,7 +96,9 @@ def parse_request_file(
         headers.pop("cookie", None)
 
     url = base.url
-    if not url.startswith("http"):
+    if not url.startswith(("http://", "https://")):
+        # A bare host like "httpbin.org" has no scheme even though it starts
+        # with "http", so match the scheme separators, not the prefix.
         url = f"{protocol}://{url}"
 
     body = base.body
