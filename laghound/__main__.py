@@ -1,163 +1,436 @@
-from datetime import timedelta
-from enum import Enum
+"""LagHound command-line interface (cyclopts)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
 from pathlib import Path
-from time import sleep
-from typing import Literal, Annotated
+from typing import Annotated, Callable
 
-import click
-import typer
-from humanize import naturaldelta
-from rich.progress import SpinnerColumn, Progress, TextColumn
-from termcolor import colored
+from cyclopts import App, Parameter
+from rich.console import Console
+from rich.progress import (
+    BarColumn,
+    Progress,
+    SpinnerColumn,
+    TaskProgressColumn,
+    TextColumn,
+)
 
-app = typer.Typer(pretty_exceptions_show_locals=False, no_args_is_help=True)
+from laghound import reporting
+from laghound.analysis import DiscoveryResult, ExploitResult
+from laghound.discovery import run_discovery
+from laghound.exploit import run_exploit
+from laghound.timing import ProgressCallback, RateLimitError
 
-
-class ModeChoices(str, Enum):
-    discovery = "Discovery"
-    exploitation = "Exploitation"
-
-
-def print_banner(
-    *,
-    mode: Literal["Discovery", "Exploitation", "Unknown"] = "Unknown",
-    expected_runtime: timedelta | float = None,
-):
-    print(colored("LagHound", "green", "on_black", attrs=["underline"]))
-    print(
-        colored(
-            "A tool for automating the discovery and exploitation of time based user enumeration.",
-        )
-    )
-    print(
-        "Current runtime mode: ",
-        colored(
-            mode,
-            "yellow",
-        ),
-        sep="",
-    )
-    if expected_runtime is not None:
-        print(
-            "Expected program runtime: ",
-            colored(
-                "Roughly " + naturaldelta(expected_runtime),
-                "blue",
-            ),
-            sep="",
-        )
+app = App(
+    name="laghound",
+    help="Automate discovery & exploitation of time-based user enumeration.",
+)
+console = Console()
 
 
-@app.command()
-def discover(
-    fake_user: Annotated[
-        str,
-        typer.Option(
-            "--fake",
-            "--fake-user",
-            help="A known fake user on the application.",
-            rich_help_panel="Required Data",
-            prompt=True,
-        ),
-    ],
-    real_user: Annotated[
-        str,
-        typer.Option(
-            "--real",
-            "--real-user",
-            help="A known real user on the application.",
-            rich_help_panel="Required Data",
-            prompt=True,
-        ),
-    ],
-    request_file: Annotated[
-        Path,
-        typer.Option(
-            "--file",
-            "--request-file",
-            help="The path to a file the HTTP request to make",
-            rich_help_panel="Required Data",
-            prompt="Please provide the path to your file containing the HTTP request",
-        ),
-    ],
-    time_between_requests: Annotated[
+@Parameter(name="*")
+@dataclass
+class CommonOptions:
+    """Options shared by every command (flattened to top-level flags)."""
+
+    warmup: Annotated[
+        int, Parameter(help="Warmup requests per user (discarded).", group="Sampling")
+    ] = 1
+    delay: Annotated[
         float,
-        typer.Option(
-            help="How many seconds to wait between requests. "
-            "Unless you have a specific reason, the default is recommended.",
-            rich_help_panel="Optional Data",
+        Parameter(
+            name="--delay", alias="-d", help="Seconds between requests.", group="Sampling"
         ),
-    ] = 5,
-    total_request_per_user: Annotated[
+    ] = 5.0
+    jitter: Annotated[
         float,
-        typer.Option(
-            help="How requests to make per user to gather timing data. "
-            "Unless you have a specific reason, the default is recommended.",
-            rich_help_panel="Optional Data",
+        Parameter(
+            help="Randomise the delay by +/- this fraction (0 disables).",
+            group="Sampling",
         ),
-    ] = 5,
-    string_to_replace_with_users: Annotated[
+    ] = 0.1
+    placeholder: Annotated[
         str,
-        typer.Option(
-            help="The string present within the HTTP request which LagHound will put the provided users into",
-            rich_help_panel="Optional Data",
+        Parameter(
+            help="String in the request to substitute with usernames.",
+            group="Sampling",
         ),
-    ] = "$USER",
-):
-    """Runs discovery against the target and confirms if enumeration is possible.
-
-    This command will answer with whether or not enumeration is present
-    based on the provided initial arguments.
-    """
-    print_banner(
-        mode="Discovery",
-        expected_runtime=timedelta(
-            seconds=(time_between_requests * total_request_per_user) * 2
+    ] = "$USER"
+    protocol: Annotated[
+        str,
+        Parameter(
+            help="Scheme to use if the request file omits one.", group="Sampling"
         ),
-    )
-    if not request_file.exists():
-        ctx = click.get_current_context()
-        ctx.fail(
-            "The file provided in --request-file does not exist. Please try again."
-        )
-
-    main()
-
-
-@app.command()
-def exploit(
-    time_between_requests: Annotated[
+    ] = "https"
+    alpha: Annotated[
+        float, Parameter(help="Significance level for the test.", group="Analysis")
+    ] = 0.05
+    min_delta_ms: Annotated[
         float,
-        typer.Option(
-            help="How many seconds to wait between requests. "
-            "Unless you have a specific reason, the default is recommended.",
+        Parameter(
+            name="--min-delta-ms",
+            help="Smallest median gap (ms) treated as practically meaningful.",
+            group="Analysis",
         ),
-    ] = 5,
-):
-    """Given a list of plausible users, confirm whether or not they
-    are real users within the application.
+    ] = 35.0
+    trim: Annotated[
+        bool,
+        Parameter(
+            help="IQR outlier trimming (use --no-trim to disable).", group="Analysis"
+        ),
+    ] = True
+    verify: Annotated[
+        bool,
+        Parameter(
+            help="Verify TLS certs (off by default for test targets).",
+            group="Connection",
+        ),
+    ] = False
+    timeout: Annotated[
+        float, Parameter(help="Per-request timeout in seconds.", group="Connection")
+    ] = 30.0
+    http2: Annotated[
+        bool,
+        Parameter(
+            name="--http2",
+            help="Use HTTP/2 (needs httpx2[http2]); off is better for timing.",
+            group="Connection",
+        ),
+    ] = False
+    rate_limit_abort: Annotated[
+        int,
+        Parameter(
+            name="--rate-limit-abort",
+            help="Stop after this many consecutive 429/503 responses (0 = never).",
+            group="Connection",
+        ),
+    ] = 3
+    json_report: Annotated[
+        Path | None,
+        Parameter(
+            name="--json", help="Write a JSON report to this path.", group="Output"
+        ),
+    ] = None
+    samples: Annotated[
+        bool,
+        Parameter(
+            name="--samples",
+            help="Include raw per-request samples in the JSON (--no-samples to omit).",
+            group="Output",
+        ),
+    ] = True
 
-    We recommend running discover first in order to confirm exploitation is possible.
-    """
-    print_banner(
-        mode="Discovery",
-        expected_runtime=timedelta(seconds=1, minutes=10),
-    )
-    main()
+
+def require_file(path: Path, flag: str) -> None:
+    """Exit with a clear message if a required input file is missing."""
+
+    if not path.exists():
+        console.print(f"[red]error:[/red] {flag} path does not exist: {path}")
+        raise SystemExit(2)
 
 
-def main():
+def estimate_seconds(
+    users: int, requests_per_user: int, warmup: int, delay: float
+) -> float:
+    """Rough wall-clock estimate from the per-user request count and delay."""
+
+    per_user = (warmup + requests_per_user - 1) * delay
+    return users * per_user
+
+
+def format_duration(seconds: float) -> str:
+    """Render a duration as ``45s`` / ``3m 10s`` / ``1h 5m``."""
+
+    seconds = int(seconds)
+    if seconds < 60:
+        return f"{seconds}s"
+
+    minutes, secs = divmod(seconds, 60)
+    if minutes < 60:
+        return f"{minutes}m {secs}s"
+
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h {minutes}m"
+
+
+def sample_with_progress(total_requests: int, run: Callable[[ProgressCallback], object]):
+    """Run a collection with a single aggregate progress bar."""
+
     with Progress(
         SpinnerColumn(),
         TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        TaskProgressColumn(),
+        console=console,
         transient=True,
     ) as progress:
-        t_1 = progress.add_task(description="Processing...", total=None)
-        sleep(5)
-        progress.remove_task(t_1)
-        progress.add_task(description="Preparing...", total=None)
-        sleep(10)
+        task = progress.add_task("sampling", total=total_requests)
+        counter = {"done": 0}
+
+        def cb(user: str, done: int, total: int) -> None:
+            counter["done"] += 1
+            progress.update(
+                task, completed=counter["done"], description=f"sampling {user}"
+            )
+
+        return run(cb)
+
+
+def emit_report(
+    result: DiscoveryResult | ExploitResult,
+    json_report: Path | None,
+    mode: str,
+    include_samples: bool,
+) -> None:
+    """Write the optional JSON report and note where it went."""
+
+    if json_report is not None:
+        reporting.write_json(
+            result, json_report, mode=mode, include_samples=include_samples
+        )
+        console.print(f"[dim]JSON report written to {json_report}[/dim]")
+
+
+@app.command
+def discover(
+    *,
+    file: Annotated[
+        Path,
+        Parameter(
+            name="--file",
+            alias="-F",
+            help="Raw HTTP request file containing the username placeholder.",
+            group="Target",
+        ),
+    ],
+    real: Annotated[
+        list[str],
+        Parameter(
+            name="--real",
+            alias="-r",
+            help="A known real username on the target. Repeatable.",
+            group="Target",
+        ),
+    ],
+    fake: Annotated[
+        list[str],
+        Parameter(
+            name="--fake",
+            alias="-k",
+            help="A known fake username on the target. Repeatable.",
+            group="Target",
+        ),
+    ],
+    requests: Annotated[
+        int,
+        Parameter(
+            name="--requests",
+            alias="-n",
+            help="Measured requests per user.",
+            group="Sampling",
+        ),
+    ] = 10,
+    common: CommonOptions | None = None,
+):
+    """Determine whether the target leaks valid usernames through timing.
+
+    Supply a raw HTTP request file with a placeholder (default ``$USER``) where
+    the username goes, plus at least one known-real and one known-fake account.
+    """
+
+    opts = common or CommonOptions()
+    require_file(file, "--file")
+    reporting.print_banner(console, "Discovery")
+
+    estimate = estimate_seconds(len(real) + len(fake), requests, opts.warmup, opts.delay)
+    console.print(f"[dim]Estimated runtime: ~{format_duration(estimate)}[/dim]")
+
+    total = (len(real) + len(fake)) * (opts.warmup + requests)
+
+    try:
+        result = sample_with_progress(
+            total,
+            lambda cb: run_discovery(
+                file,
+                real,
+                fake,
+                requests_count=requests,
+                warmup=opts.warmup,
+                delay_s=opts.delay,
+                jitter=opts.jitter,
+                placeholder=opts.placeholder,
+                protocol=opts.protocol,
+                alpha=opts.alpha,
+                min_delta_ms=opts.min_delta_ms,
+                verify=opts.verify,
+                timeout=opts.timeout,
+                http2=opts.http2,
+                trim=opts.trim,
+                rate_limit_abort=opts.rate_limit_abort,
+                progress_cb=cb,
+            ),
+        )
+
+    except RateLimitError as exc:
+        console.print(f"[red]rate limited:[/red] {exc}")
+        raise SystemExit(1)
+
+    except ValueError as exc:
+        console.print(f"[red]error:[/red] {exc}")
+        raise SystemExit(1)
+
+    reporting.render_discovery(console, result)
+    emit_report(result, opts.json_report, "discovery", opts.samples)
+
+
+@app.command
+def exploit(
+    *,
+    file: Annotated[
+        Path,
+        Parameter(
+            name="--file",
+            alias="-F",
+            help="Raw HTTP request file with the placeholder.",
+            group="Target",
+        ),
+    ],
+    wordlist: Annotated[
+        Path | None,
+        Parameter(
+            name="--wordlist",
+            alias="-w",
+            help="File of unknown usernames to classify, one per line.",
+            group="Target",
+        ),
+    ] = None,
+    unknown: Annotated[
+        list[str] | None,
+        Parameter(
+            name="--unknown",
+            alias="-u",
+            help="An unknown username to classify, inline. Repeatable.",
+            group="Target",
+        ),
+    ] = None,
+    real: Annotated[
+        list[str],
+        Parameter(
+            name="--real",
+            alias="-r",
+            help="A known real username (baseline). Repeatable.",
+            group="Target",
+        ),
+    ],
+    fake: Annotated[
+        list[str],
+        Parameter(
+            name="--fake",
+            alias="-k",
+            help="A known fake username (baseline). Repeatable.",
+            group="Target",
+        ),
+    ],
+    requests: Annotated[
+        int,
+        Parameter(
+            name="--requests",
+            alias="-n",
+            help="Requests per candidate.",
+            group="Sampling",
+        ),
+    ] = 8,
+    baseline_requests: Annotated[
+        int,
+        Parameter(
+            name="--baseline-requests",
+            help="Requests per known baseline user.",
+            group="Sampling",
+        ),
+    ] = 10,
+    common: CommonOptions | None = None,
+):
+    """Guess whether each unknown username is real against a timing baseline.
+
+    Pass unknowns with --unknown (inline, repeatable) and/or --wordlist, plus
+    known-real and known-fake accounts. Run ``discover`` first to confirm the
+    signal exists. Each unknown is sorted into likely-valid (real user),
+    likely-invalid (fake user) or inconclusive (can't tell).
+    """
+
+    opts = common or CommonOptions()
+    require_file(file, "--file")
+
+    # Candidates come from --unknown (inline) and/or --wordlist, deduped in order.
+    candidates: list[str] = []
+    for name in unknown or []:
+        if name and name not in candidates:
+            candidates.append(name)
+
+    if wordlist is not None:
+        require_file(wordlist, "--wordlist")
+        for line in Path(wordlist).read_text().splitlines():
+            name = line.strip()
+            if name and not name.startswith("#") and name not in candidates:
+                candidates.append(name)
+
+    if not candidates:
+        console.print(
+            "[red]error:[/red] provide usernames via --unknown and/or --wordlist."
+        )
+        raise SystemExit(2)
+
+    reporting.print_banner(console, "Exploitation")
+
+    users = len(real) + len(fake)
+    estimate = estimate_seconds(users, baseline_requests, opts.warmup, opts.delay)
+    estimate += estimate_seconds(len(candidates), requests, opts.warmup, opts.delay)
+    console.print(
+        f"[dim]{len(candidates)} candidate(s); estimated runtime: "
+        f"~{format_duration(estimate)}[/dim]"
+    )
+
+    total = users * (opts.warmup + baseline_requests)
+    total += len(candidates) * (opts.warmup + requests)
+
+    try:
+        result = sample_with_progress(
+            total,
+            lambda cb: run_exploit(
+                file,
+                real,
+                fake,
+                candidates,
+                baseline_requests=baseline_requests,
+                candidate_requests=requests,
+                warmup=opts.warmup,
+                delay_s=opts.delay,
+                jitter=opts.jitter,
+                placeholder=opts.placeholder,
+                protocol=opts.protocol,
+                alpha=opts.alpha,
+                min_delta_ms=opts.min_delta_ms,
+                verify=opts.verify,
+                timeout=opts.timeout,
+                http2=opts.http2,
+                trim=opts.trim,
+                rate_limit_abort=opts.rate_limit_abort,
+                progress_cb=cb,
+            ),
+        )
+
+    except RateLimitError as exc:
+        console.print(f"[red]rate limited:[/red] {exc}")
+        raise SystemExit(1)
+
+    except ValueError as exc:
+        console.print(f"[red]error:[/red] {exc}")
+        raise SystemExit(1)
+
+    reporting.render_exploit(console, result)
+    emit_report(result, opts.json_report, "exploit", opts.samples)
 
 
 if __name__ == "__main__":
-    app(prog_name="laghound")
+    app()
