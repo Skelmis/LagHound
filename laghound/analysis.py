@@ -231,7 +231,12 @@ def analyse_discovery(
     trim: bool = True,
     warnings: list[str] | None = None,
 ) -> DiscoveryResult:
-    """Decide whether valid and invalid users are distinguishable by timing."""
+    """Decide whether valid and invalid users are distinguishable by timing.
+
+    The test treats every request as an independent sample. Repeated requests
+    to the same user are correlated, so with few distinct users the p-value and
+    confidence are optimistic; a warning flags that case.
+    """
 
     warnings = list(warnings or [])
 
@@ -251,6 +256,17 @@ def analyse_discovery(
         warnings.append(
             "Fewer than 5 usable samples in a pool; the significance test is "
             "weak. Raise --requests and/or supply more known users."
+        )
+
+    real_user_n = len({s.user for s in real_samples if s.ok})
+    fake_user_n = len({s.user for s in fake_samples if s.ok})
+    if real_user_n < 3 or fake_user_n < 3:
+        # The test counts each request as independent, so repeated requests to
+        # one user inflate significance; few users means an optimistic p-value.
+        warnings.append(
+            "Fewer than 3 distinct known users in a pool; the test treats "
+            "repeated requests to one user as independent, so the p-value and "
+            "confidence are optimistic. Confirm against more known accounts."
         )
 
     real_stats = PoolStats.from_values(real_values, trim=trim)

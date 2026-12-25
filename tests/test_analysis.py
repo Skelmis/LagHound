@@ -121,3 +121,23 @@ def test_classify_empty_is_inconclusive_by_name():
 
 def test_decision_threshold_is_midpoint():
     assert decision_threshold(140.0, 60.0) == 100.0
+
+
+def _multi_user(prefix, mean, seed, users=3, n=5):
+    out = []
+    for i in range(users):
+        rng = np.random.default_rng(seed + i)
+        out += [Sample(f"{prefix}{i}", float(v)) for v in rng.normal(mean, 5, n).clip(1)]
+
+    return out
+
+
+def test_few_users_warns_about_pseudoreplication():
+    # Each _normal pool is one distinct user, so the warning must fire.
+    result = analyse_discovery(_normal("r", 140, seed=1), _normal("f", 70, seed=2))
+    assert any("distinct known users" in w for w in result.warnings)
+
+
+def test_enough_users_no_pseudoreplication_warning():
+    result = analyse_discovery(_multi_user("r", 140, 10), _multi_user("f", 70, 20))
+    assert not any("distinct known users" in w for w in result.warnings)
