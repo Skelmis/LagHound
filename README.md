@@ -50,7 +50,7 @@ HTTP/2 support is optional: `pip install 'httpx2[http2]'` and pass `--http2`
 
 ```bash
 laghound discover \
-    --file examples/request_1.txt \
+    --request examples/request_1.txt \
     --real rcurry --real andradedonna \
     --fake definitely_not_a_user \
     --requests 15 --delay 3
@@ -67,7 +67,7 @@ Give it a list of unknown usernames (inline with `--unknown`, from a file with
 
 ```bash
 laghound exploit \
-    --file examples/request_1.txt \
+    --request examples/request_1.txt \
     --unknown admin --unknown jsmith \
     --wordlist examples/wordlist.txt \
     --real rcurry --fake definitely_not_a_user \
