@@ -4,10 +4,10 @@ A tool for automating the discovery and exploitation of time-based user
 enumeration (TBUE).
 
 Some login, password-reset and similar endpoints take measurably longer for
-valid usernames than invalid ones — often because expensive work (password
-hashing, a database lookup, sending mail) only runs when the account exists.
-LagHound measures that difference, decides with a statistical test whether it
-is real, and then uses it to sort a wordlist of candidate usernames into
+valid usernames than invalid ones. Often that's because the expensive work
+(password hashing, a database lookup, sending mail) only runs when the account
+exists. LagHound measures that difference, decides with a statistical test
+whether it's real, then uses it to sort a wordlist of candidate usernames into
 likely-valid and likely-invalid.
 
 ## Design goals
@@ -18,21 +18,21 @@ likely-valid and likely-invalid.
 
 ## How it works
 
-- You provide a **raw HTTP request** (saved from Burp/your browser) with a
+- You provide a raw HTTP request (saved from Burp or your browser) with a
   placeholder (default `$USER`) where the username goes, plus at least one
-  **known-real** and one **known-fake** account.
-- LagHound replaces the placeholder and sends the request **one at a time**
-  with a configurable (optionally jittered) delay, **interleaving** the users
-  round-robin so slow server drift hits every pool equally rather than landing
+  known-real and one known-fake account.
+- LagHound replaces the placeholder and sends the request one at a time with a
+  configurable, optionally jittered delay. It interleaves the users
+  round-robin, so slow server drift hits every pool equally instead of landing
   on one group. A warmup round is discarded to absorb connection setup.
-- Throttle/overload responses (429/503/5xx) are excluded from the timing pools
-  and flagged, and a run aborts after a run of consecutive 429/503s.
+- Throttle and overload responses (429/503/5xx) are excluded from the timing
+  pools and flagged, and a run aborts after a run of consecutive 429/503s.
 - Each response is timed by wall clock (httpx2's measured `elapsed`), reusing
   one keep-alive connection so setup cost stays out of the measurements.
-- The two pools of timings are compared with a **Mann-Whitney U** test
-  (non-parametric — latency isn't normally distributed) plus **Cliff's delta**
+- The two pools of timings are compared with a Mann-Whitney U test, which is
+  non-parametric because latency isn't normally distributed, plus Cliff's delta
   as a distribution-free effect size. Outliers are trimmed with a 1.5×IQR
-  fence. A verdict requires both statistical significance (`p < alpha`) and a
+  fence. A verdict needs both statistical significance (`p < alpha`) and a
   practically meaningful median gap (`--min-delta-ms`).
 
 ## Install
@@ -50,7 +50,7 @@ HTTP/2 support is optional: `pip install 'httpx2[http2]'` and pass `--http2`
 
 ```bash
 laghound discover \
-    --file examples/request_1.txt \
+    --request examples/request_1.txt \
     --real rcurry --real andradedonna \
     --fake definitely_not_a_user \
     --requests 15 --delay 3
@@ -67,7 +67,7 @@ Give it a list of unknown usernames (inline with `--unknown`, from a file with
 
 ```bash
 laghound exploit \
-    --file examples/request_1.txt \
+    --request examples/request_1.txt \
     --unknown admin --unknown jsmith \
     --wordlist examples/wordlist.txt \
     --real rcurry --fake definitely_not_a_user \
@@ -107,8 +107,8 @@ the verdict, so a reviewer can see exactly what was run.
 
 ## Interpreting results
 
-A verdict is a **probabilistic guide, not proof**. Over a noisy network, prefer
-a server timing header and more samples. Always confirm against accounts you
+A verdict is a probabilistic guide, not proof. Over a noisy network, prefer a
+server timing header and more samples. Always confirm against accounts you
 already know before putting a claim in a report.
 
 ## Limitations
@@ -117,5 +117,5 @@ already know before putting a claim in a report.
   mode especially so.
 - A statistically significant but tiny gap (below `--min-delta-ms`) is reported
   but not treated as exploitable.
-- Sequential sampling is slower than a concurrent sweep, by design — it keeps
+- Sequential sampling is slower than a concurrent sweep, by design, to keep
   measurements clean.
