@@ -280,16 +280,8 @@ def analyse_discovery(
     median_delta = real_stats.median_ms - fake_stats.median_ms
     delta = cliffs_delta(real_kept, fake_kept)
 
-    try:
-        u_stat, p_value = stats.mannwhitneyu(
-            real_kept, fake_kept, alternative="two-sided"
-        )
-        u_stat, p_value = float(u_stat), float(p_value)
-
-    except ValueError:
-        # Raised when every value is identical across both pools.
-        u_stat, p_value = float("nan"), 1.0
-        warnings.append("Mann-Whitney U could not be computed (no variance).")
+    u_stat, p_value = stats.mannwhitneyu(real_kept, fake_kept, alternative="two-sided")
+    u_stat, p_value = float(u_stat), float(p_value)
 
     if median_delta > 0:
         direction: Direction = "valid_slower"

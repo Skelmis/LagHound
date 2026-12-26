@@ -110,6 +110,31 @@ def test_classify_borderline_is_inconclusive():
     assert verdict.classification == "inconclusive"
 
 
+def test_classify_valid_faster_direction():
+    # Mirror of the slower case: valid users are faster, so below the threshold
+    # and significantly less than the fake pool reads likely-valid.
+    fake = _normal("f", 70, seed=15)
+    valid = classify_candidate(
+        _normal("c", 30, seed=16), fake, user="c",
+        threshold_ms=50.0, direction="valid_faster",
+    )
+    invalid = classify_candidate(
+        _normal("d", 70, seed=17), fake, user="d",
+        threshold_ms=50.0, direction="valid_faster",
+    )
+    assert valid.classification == "likely-valid"
+    assert invalid.classification == "likely-invalid"
+
+
+def test_analyse_no_variance_is_handled():
+    # Identical values make Mann-Whitney U undefined; scipy returns NaN here,
+    # so the verdict stays unlikely and confidence is indeterminate.
+    result = analyse_discovery(_samples("r", [5.0] * 6), _samples("f", [5.0] * 6))
+    assert np.isnan(result.p_value)
+    assert not result.enumeration_likely
+    assert result.confidence == "indeterminate"
+
+
 def test_classify_empty_is_inconclusive_by_name():
     verdict = classify_candidate(
         [], _normal("f", 70, seed=14), user="ghost",
