@@ -1,0 +1,8 @@
+# Candidate usernames for `laghound exploit --wordlist`.
+# One per line. Blank lines and lines starting with '#' are ignored.
+rcurry
+andradedonna
+admin
+jsmith
+root
+support
